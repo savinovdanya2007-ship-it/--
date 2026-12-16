@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1">
+<title>Помогу с вайбкодом</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; background: #000; color: #39ff88;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  body {
+    display: flex; flex-direction: column;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  }
+  #out {
+    flex: 1; overflow-y: auto; padding: 12px 14px;
+    font-size: 15px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  }
+  .cmd { color: #7dffb3; }
+  .muted { color: #5a8a6e; }
+  .err { color: #ff6b6b; }
+  .done { color: #5a8a6e; text-decoration: line-through; }
+  #bar {
+    display: flex; gap: 8px; overflow-x: auto; padding: 8px 10px;
+    border-top: 1px solid #14351f; background: #050505;
+  }
+  #bar button {
+    flex: 0 0 auto; background: #0c1f12; color: #39ff88;
+    border: 1px solid #1f5a33; border-radius: 10px;
+    padding: 12px 14px; font: inherit; font-size: 15px; cursor: pointer;
+  }
+  #bar button:active { background: #1f5a33; }
+  #line {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 12px 12px; border-top: 1px solid #14351f;
+  }
+  #in {
+    flex: 1; background: transparent; border: none; outline: none;
+    color: #39ff88; font: inherit; font-size: 16px; caret-color: #39ff88;
+  }
+</style>
+</head>
+<body>
+
+<div id="out"></div>
+<div id="bar"></div>
+<div id="line">
+  <span>$</span>
+  <input id="in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="команда или кнопка выше">
+</div>
+
+<script>
+const KEY = 'vibe_terminal_v1';
+const COMMANDS = {
+  help:     'Список команд',
+  prompt:   'Собрать промпт для ИИ',
+  lib:      'Библиотека сохранённых промптов',
+  cheat:    'Шпаргалка: Git, npm, Vite, Capacitor',
+  release:  'Чек-лист перед выкладкой',
+  projects: 'Мои проекты и задачи',
+  export:   'Сохранить все данные в файл',
+  clear:    'Очистить экран',
+};
+
+const DEFAULT = {
+  promptLib: [],
+  release: [
+    { t: 'Сборка проходит без ошибок (npm run build)', done: false },
+    { t: 'Версия обновлена', done: false },
+    { t: 'Иконка и название правильные', done: false },
+    { t: 'Тест на телефоне: запуск, сохранение, вход', done: false },
+    { t: 'Старые сохранения не сломаны', done: false },
+  ],
+  projects: [
+    { name: 'Проект 1', status: 'Описание статуса', tasks: [] },
+  ],
+};
+
+const CHEAT = [
+  ['git status', 'что изменено'],
+  ['git add .', 'добавить все изменения'],
+  ['git commit -m "текст"', 'сохранить коммит'],
+  ['git push', 'отправить на GitHub'],
+  ['git pull', 'забрать изменения с GitHub'],
+  ['npm install', 'установить зависимости'],
+  ['npm run dev', 'запустить dev-сервер Vite'],
+  ['npm run build', 'собрать проект в dist'],
+  ['npx cap sync', 'скопировать сборку в Android/iOS'],
+  ['npx cap open android', 'открыть проект в Android Studio'],
+];
+
+let S = load();
+let mode = null;     // 'prompt' | 'lib-name' | 'lib-text' | 'cheat' | 'release' | 'projects' | 'proj-add' | null
+let pending = {};
+
+const out = document.getElementById('out');
+const input = document.getElementById('in');
+const bar = document.getElementById('bar');
+
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY));
+    if (s && s.release) return s;
+  } catch {}
+  return JSON.parse(JSON.stringify(DEFAULT));
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} }
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function print(html) {
+  out.insertAdjacentHTML('beforeend', html + '\n');
+  out.scrollTop = out.scrollHeight;
+}
+function echo(cmd) { print(`<span class="cmd">$ ${esc(cmd)}</span>`); }
+
+Object.keys(COMMANDS).forEach(c => {
+  const b = document.createElement('button');
+  b.textContent = c;
+  b.onclick = () => { echo(c); run(c, true); };
+  bar.appendChild(b);
+});
+
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    const v = input.value;
+    input.value = '';
+    if (!v.trim()) { if (mode) exitMode(); return; }
+    if (mode) { echo(v); handleMode(v.trim()); }
+    else { echo(v); run(v.trim(), true); }
+  }
+});
+
+function run(text, fromUser) {
+  const cmd = text.split(/\s+/)[0].toLowerCase();
+  const arg = text.slice(cmd.length).trim();
+  switch (cmd) {
+    case 'help':     return help();
+    case 'prompt':   return startPrompt();
+    case 'lib':      return startLib(arg);
+    case 'cheat':    return startCheat();
+    case 'release':  return showRelease();
+    case 'projects': return showProjects();
+    case 'export':   return exportData();
+    case 'clear':    out.innerHTML = ''; return;
+    default:         print(`<span class="err">нет такой команды: ${esc(cmd)}. Напиши help</span>`);
+  }
+}
+
+function exitMode() {
+  mode = null; pending = {};
+  print('<span class="muted">Выход из режима</span>');
+}
+
+function help() {
+  let s = 'Команды (нажми кнопку внизу или напиши):\n';
+  for (const [c, d] of Object.entries(COMMANDS)) s += `  ${c.padEnd(9)} ${d}\n`;
+  print(`<span class="muted">${esc(s)}</span>`);
+}
+
+// ----- prompt -----
+function startPrompt() {
+  mode = 'prompt';
+  print('Опиши задачу одной фразой:');
+}
+function buildPrompt(task) {
+  return `Задача: ${task}
+
+Контекст: проект на Vite + Capacitor (vanilla JS, без фреймворков), работаю через вайб-кодинг.
+
+Требования:
+- Дай полный рабочий код файла, без обрезанных кусков.
+- Не меняй то, что не просили.
+- Коротко объясни, что изменил, перед кодом.`;
+}
+
+// ----- lib -----
+function startLib(arg) {
+  if (arg.startsWith('add')) {
+    mode = 'lib-name';
+    pending = {};
+    return print('Название промпта:');
+  }
+  if (arg) {
+    const q = arg.toLowerCase();
+    const found = S.promptLib.filter(p => (p.name + ' ' + p.text).toLowerCase().includes(q));
+    if (!found.length) return print('<span class="muted">Ничего не нашлось</span>');
+    return found.forEach(p => print(`<span class="cmd">${esc(p.name)}</span>\n${esc(p.text)}\n`));
+  }
+  if (!S.promptLib.length) return print('<span class="muted">Библиотека пуста. Напиши: lib add</span>');
+  S.promptLib.forEach((p, i) => print(`${i + 1}. ${esc(p.name)}`));
+  print('<span class="muted">Открыть: lib слово. Добавить: lib add</span>');
+}
+
+// ----- cheat -----
+function startCheat() {
+  mode = 'cheat';
+  print(CHEAT.map((c, i) => `${i + 1}. ${esc(c[0])}  <span class="muted">${esc(c[1])}</span>`).join('\n'));
+  print('<span class="muted">Напиши слово для поиска или номер. Пустая строка: выход</span>');
+}
+
+// ----- release -----
+function showRelease() {
+  mode = 'release';
+  renderRelease();
+  print('<span class="muted">Напиши номер, чтобы отметить. reset: сбросить. Пустая строка: выход</span>');
+}
+function renderRelease() {
+  const done = S.release.filter(x => x.done).length;
+  print(`Готово ${done} / ${S.release.length}`);
+  S.release.forEach((x, i) => {
+    print(`<span class="${x.done ? 'done' : ''}">${i + 1}. [${x.done ? 'x' : ' '}] ${esc(x.t)}</span>`);
+  });
+}
+
+// ----- projects -----
+function showProjects() {
+  mode = 'projects';
+  S.projects.forEach((p, i) => {
+    const d = p.tasks.filter(t => t.done).length;
+    print(`<span class="cmd">${i + 1}. ${esc(p.name)}</span>  <span class="muted">${d}/${p.tasks.length}</span>\n   ${esc(p.status)}`);
+  });
+  print('<span class="muted">Номер проекта: открыть. add: новый проект. Пустая строка: выход</span>');
+}
+
+// ----- export -----
+function exportData() {
+  const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'vibe-backup.json';
+  a.click();
+  print('<span class="muted">Файл сохранения скачан</span>');
+}
+
+// ----- ответы в режимах -----
+function handleMode(text) {
+  const m = mode;
+
+  if (m === 'prompt') {
+    print('<span class="cmd">Готовый промпт:</span>\n' + esc(buildPrompt(text)));
+    mode = null;
+    return;
+  }
+
+  if (m === 'lib-name') {
+    pending.name = text;
+    mode = 'lib-text';
+    return print('Текст промпта:');
+  }
+  if (m === 'lib-text') {
+    S.promptLib.push({ name: pending.name, text });
+    save(); mode = null; pending = {};
+    return print('<span class="muted">Сохранено</span>');
+  }
+
+  if (m === 'cheat') {
+    const n = parseInt(text, 10);
+    const q = text.toLowerCase();
+    const found = !isNaN(n) && CHEAT[n - 1] ? [CHEAT[n - 1]] : CHEAT.filter(c => c[0].includes(q) || c[1].includes(q));
+    if (!found.length) return print('<span class="muted">Ничего не нашлось</span>');
+    return found.forEach(c => print(`<span class="cmd">${esc(c[0])}</span>\n${esc(c[1])}`));
+  }
+
+  if (m === 'release') {
+    if (text === 'reset') {
+      S.release.forEach(x => x.done = false); save();
+      return renderRelease();
+    }
+    const n = parseInt(text, 10);
+    if (!isNaN(n) && S.release[n - 1]) {
+      S.release[n - 1].done = !S.release[n - 1].done; save();
+      return renderRelease();
+    }
+    return print('<span class="err">Напиши номер из списка или reset</span>');
+  }
+
+  if (m === 'projects') {
+    if (text === 'add') {
+      mode = 'proj-add'; pending = {};
+      return print('Название проекта:');
+    }
+    const n = parseInt(text, 10);
+    if (!isNaN(n) && S.projects[n - 1]) {
+      const p = S.projects[n - 1];
+      print(`<span class="cmd">${esc(p.name)}</span>  ${esc(p.status)}`);
+      p.tasks.forEach((t, i) => print(`<span class="${t.done ? 'done' : ''}">${i + 1}. [${t.done ? 'x' : ' '}] ${esc(t.t)}</span>`));
+      print('<span class="muted">Номер задачи: отметить. t текст: добавить задачу. Пустая строка: выход</span>');
+      mode = 'proj-open'; pending = { idx: n - 1 };
+      return;
+    }
+    return print('<span class="err">Нет такого проекта</span>');
+  }
+
+  if (m === 'proj-open') {
+    const p = S.projects[pending.idx];
+    if (text.startsWith('t ')) {
+      p.tasks.push({ t: text.slice(2), done: false }); save();
+      return print('<span class="muted">Задача добавлена</span>');
+    }
+    const n = parseInt(text, 10);
+    if (!isNaN(n) && p.tasks[n - 1]) {
+      p.tasks[n - 1].done = !p.tasks[n - 1].done; save();
+      return print('<span class="muted">Отмечено</span>');
+    }
+    return print('<span class="err">Не понял</span>');
+  }
+
+  if (m === 'proj-add') {
+    S.projects.push({ name: text, status: 'Новый проект', tasks: [] });
+    save(); mode = null; pending = {};
+    return print('<span class="muted">Проект добавлен</span>');
+  }
+}
+
+// первый запуск
+print('<span class="cmd">Помогу с вайбкодом</span>\n<span class="muted">Нажми кнопку внизу или напиши команду. Список: help</span>');
+</script>
+</body>
+</html>
